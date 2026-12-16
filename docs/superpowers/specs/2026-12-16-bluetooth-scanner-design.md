@@ -13,8 +13,10 @@ including in places with no signal.
 
 ## Goals
 
-- Live list of nearby Bluetooth devices: both Low Energy (BLE) advertisers and
-  Classic devices found by discovery.
+- Live list of nearby Bluetooth Low Energy (BLE) devices, found by listening
+  to the announcements they already broadcast.
+- Listen-only: the app never disturbs or disconnects anyone's Bluetooth (see
+  below).
 - A guessed device type for each, from what the device itself broadcasts.
 - Works fully offline: every lookup table is bundled in the app.
 - Nothing leaves the phone.
@@ -22,6 +24,8 @@ including in places with no signal.
 ## Non-goals
 
 - Connecting to or pairing with devices.
+- Classic Bluetooth discovery, so older Classic-only devices (some car kits,
+  old speakers) aren't listed.
 - Saving history between app launches, exporting, accounts, cloud anything.
 - Tracker alerts or following-detection (trackers are labelled as a type,
   nothing more).
@@ -32,6 +36,8 @@ including in places with no signal.
 
 - Requesting the INTERNET permission (the app must be unable to go online).
 - Any third-party SDK, analytics or crash reporter.
+- Anything that could disturb or disconnect nearby Bluetooth: connecting,
+  pairing, advertising, Classic discovery, or switching Bluetooth on or off.
 
 ## Approaches considered
 
@@ -71,6 +77,25 @@ would hide a whole class of trackers. The app therefore asks for Location
 permission on every Android version, and Location must be switched on while
 scanning, or Android delivers no results at all. The app shows a banner
 explaining this and never reads or stores the phone's location.
+
+## Listen-only (requested after approval)
+
+The app must not disturb or disconnect nearby Bluetooth activity.
+
+- It only runs a BLE scan, in Android's balanced mode, and only while the app
+  is on screen.
+- It does not request `BLUETOOTH_CONNECT` or `BLUETOOTH_ADVERTISE`, so on
+  Android 12+ the system itself prevents it from connecting, pairing or
+  advertising.
+- No Classic discovery. It pages nearby discoverable devices to ask their
+  names, and can make the phone's own Bluetooth audio stutter.
+- It never switches Bluetooth on or off. When Bluetooth is off, it sends the
+  user to Bluetooth settings.
+- A unit test fails the build if code that connects, pairs, advertises,
+  discovers or toggles Bluetooth is ever added.
+- Standard BLE scanning may send a scan request to a device that offers
+  extra announcement data. That is normal Bluetooth behaviour, which every
+  phone does, and it doesn't affect anyone's connections.
 
 ## Constraints
 

@@ -4,7 +4,7 @@
 
 **Goal:** An Android app that lists nearby Bluetooth devices live and guesses each one's type, fully offline.
 
-**Architecture:** A single-module Kotlin/Compose app. Everything that can be pure is pure Kotlin with no `android.*` imports: advertisement parsing, the bundled lookup tables, the classifier, the device registry and the screen-state builders. All of it is tested with plain JVM unit tests on recorded advertisement bytes. A thin Android layer turns BLE scan results and Classic discovery broadcasts into `Sighting`s. A ViewModel polls the registry once a second and publishes a `ScannerUiState` to stateless Compose screens, which are tested with Robolectric.
+**Architecture:** A single-module Kotlin/Compose app. Everything that can be pure is pure Kotlin with no `android.*` imports: advertisement parsing, the bundled lookup tables, the classifier, the device registry and the screen-state builders. All of it is tested with plain JVM unit tests on recorded advertisement bytes. A thin Android layer turns BLE scan results into `Sighting`s. The app only listens: it never connects, pairs, advertises, runs Classic discovery or switches Bluetooth on or off. A ViewModel polls the registry once a second and publishes a `ScannerUiState` to stateless Compose screens, which are tested with Robolectric.
 
 **Tech Stack:** Kotlin 2.2.21, Android Gradle Plugin 8.13.2, Gradle 8.14.3, Jetpack Compose (BOM 2025.12.01) + Material 3, JUnit 4, Robolectric 4.18.1, Roborazzi 1.82.0.
 
@@ -18,7 +18,15 @@
 - Versions: AGP `8.13.2`, Gradle wrapper `8.14.3`, Kotlin + Compose compiler plugin `2.2.21`, Compose BOM `2025.12.01`, `androidx.activity:activity-compose:1.12.4`, `androidx.lifecycle:lifecycle-viewmodel-compose` and `lifecycle-runtime-compose` `2.10.0`, `androidx.core:core-ktx` latest 1.x that builds with compileSdk 36. Tests: `junit:junit:4.13.2`, `org.robolectric:robolectric:4.18.1`, `androidx.test.ext:junit:1.3.0`, Compose `ui-test-junit4` (BOM) + `ui-test-manifest` (debugImplementation), Roborazzi `1.82.0` (plugin + `roborazzi` + `roborazzi-compose`). If an AndroidX library's AAR metadata demands compileSdk > 36, step that library down to its newest version that builds with 36. Do not raise compileSdk.
 - No dependencies outside AndroidX, Compose and Material 3 in the shipped app. No analytics, crash reporting or third-party SDKs.
 - The merged manifest must **not** contain `android.permission.INTERNET`. Declare `<uses-permission android:name="android.permission.INTERNET" tools:node="remove"/>` as a guard.
-- Permissions declared: `BLUETOOTH` and `BLUETOOTH_ADMIN` (`android:maxSdkVersion="30"`), `BLUETOOTH_SCAN` (**without** `neverForLocation`: that flag makes Android hide iBeacon/Eddystone adverts, which include Google Find My trackers), `BLUETOOTH_CONNECT`, `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`. `uses-feature android.hardware.bluetooth` required, `android.hardware.bluetooth_le` not required.
+- Permissions declared: `BLUETOOTH` and `BLUETOOTH_ADMIN` (`android:maxSdkVersion="30"`), `BLUETOOTH_SCAN` (**without** `neverForLocation`: that flag makes Android hide iBeacon/Eddystone adverts, which include Google Find My trackers), `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`. `uses-feature android.hardware.bluetooth_le` required.
+- **Listen-only.** The merged manifest must **not** contain `BLUETOOTH_CONNECT` or `BLUETOOTH_ADVERTISE`: without them, Android 12+ itself blocks the app from connecting, pairing or advertising. The app's only radio activity is a BLE scan in `SCAN_MODE_BALANCED`, and only while the app is on screen. The following are all forbidden:
+  - GATT connections, bonding/pairing, RFCOMM or L2CAP sockets
+  - advertising
+  - Classic discovery (inquiry), which briefly pages nearby devices and can make the phone's own Bluetooth audio stutter
+  - profile proxies
+  - enabling or disabling Bluetooth
+  - `SCAN_MODE_LOW_LATENCY`
+  - Enforced by `ListenOnlyGuardTest` (Task 8) and the permission check (Tasks 1 and 10).
 - Packages `app.btscanner.util`, `.data`, `.ble`, `.model`, `.classify`, `.registry`, `.ui.state` and `ScanThrottle` must not import `android.*` or `androidx.*`.
 - Lookup data is read only from `app/src/main/assets/`. Nothing is fetched at runtime.
 - Unit tests load assets from disk with `File("src/main/assets/<name>")` (Gradle runs unit tests with the module dir as working dir).
@@ -83,7 +91,7 @@ class HexTest {
 
 - [ ] **Step 7: Run tests and build.** Run `./gradlew testDebugUnitTest assembleDebug`. Expected: `BUILD SUCCESSFUL`, 3 tests passed.
 
-- [ ] **Step 8: Prove there's no internet permission.** Run `/opt/android-sdk/build-tools/36.0.0/aapt2 dump permissions app/build/outputs/apk/debug/app-debug.apk`. Expected: lists `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `BLUETOOTH`, `BLUETOOTH_ADMIN`; `... | grep -c INTERNET` prints `0`.
+- [ ] **Step 8: Prove there's no internet and no connect/advertise permission.** Run `/opt/android-sdk/build-tools/36.0.0/aapt2 dump permissions app/build/outputs/apk/debug/app-debug.apk`. Expected: lists `BLUETOOTH_SCAN`, `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `BLUETOOTH`, `BLUETOOTH_ADMIN`; `... | grep -cE 'INTERNET|BLUETOOTH_CONNECT|BLUETOOTH_ADVERTISE'` prints `0`.
 
 - [ ] **Step 9: Commit**
 
@@ -243,11 +251,11 @@ class AdvertisementParserTest {
 
 ---
 
-### Task 4: Device types and the classifier (class of device, appearance, services, names, maker)
+### Task 4: Device types and the classifier (appearance, services, names, maker)
 
 **Files:**
-- Create: `.../model/DeviceType.kt`, `.../classify/Classification.kt`, `.../classify/ClassOfDevice.kt`, `.../classify/NameRules.kt`, `.../classify/DeviceClassifier.kt` (all under `bluetooth-scanner/app/src/main/java/app/btscanner/`)
-- Test: `bluetooth-scanner/app/src/test/java/app/btscanner/classify/ClassOfDeviceTest.kt`, `.../classify/DeviceClassifierTest.kt`
+- Create: `.../model/DeviceType.kt`, `.../classify/Classification.kt`, `.../classify/NameRules.kt`, `.../classify/DeviceClassifier.kt` (all under `bluetooth-scanner/app/src/main/java/app/btscanner/`)
+- Test: `bluetooth-scanner/app/src/test/java/app/btscanner/classify/DeviceClassifierTest.kt`
 
 **Interfaces:**
 - Consumes: `AssignedNumbers` (Task 2), `Advertisement` (Task 3), `adv()`, `testNumbers`.
@@ -259,36 +267,27 @@ class AdvertisementParserTest {
       COMPUTER("Computer", "💻"), TV("TV", "📺"), KEYBOARD_MOUSE("Keyboard / mouse", "⌨️"),
       BEACON("Beacon", "📡"), UNKNOWN("Unknown", "❔") }
   data class Classification(val type: DeviceType, val maker: String?, val reason: String, val rank: Int)
-  object Rank { const val STRONG_SIGNATURE = 6; const val CLASS_OF_DEVICE = 5; const val APPEARANCE = 4
+  object Rank { const val STRONG_SIGNATURE = 5; const val APPEARANCE = 4
                 const val WEAK_SIGNATURE = 3; const val SERVICE = 2; const val NAME = 1; const val NONE = 0 }
-  object ClassOfDevice { fun major(cod: Int): Int; fun minor(cod: Int): Int
-                         fun describe(cod: Int): String; fun deviceType(cod: Int): DeviceType? }
   object NameRules { fun deviceType(name: String): DeviceType? }
   class DeviceClassifier(numbers: AssignedNumbers) {
-      fun classify(advertisement: Advertisement?, classOfDevice: Int?, name: String?): Classification }
+      fun classify(advertisement: Advertisement?, name: String?): Classification }
   ```
 
-**Rules.** `classify` tries these tiers in order and the first match wins. Task 5 adds the strong-signature tier before class of device and the weak-signature tier after appearance.
+**Rules.** `classify` tries these tiers in order and the first match wins. Task 5 adds the strong-signature tier before appearance and the weak-signature tier after it.
 
-1. **Class of device** (rank 5). `cod` is Android's `BluetoothClass.deviceClass` (major in bits 8–12, minor in bits 2–7); service bits are ignored. Reason: `Classic Bluetooth class: <describe(cod)>`.
-   - Major 1 → COMPUTER; 2 → PHONE.
-   - Major 4 (Audio/Video): minor 1, 2, 6 → HEADPHONES; 5, 7, 10 → SPEAKER; 8 → CAR; 9, 14, 15 → TV.
-   - Major 5 (Peripheral) with minor bits 4–5 non-zero → KEYBOARD_MOUSE.
-   - Major 7 minor 1 → WATCH. Major 9 minor 6 → FITNESS.
-   - Everything else → no match.
-   - `describe` gives `<major name> · <minor name>`, or just the major name when the minor has no name. Major names: 0 Miscellaneous, 1 Computer, 2 Phone, 3 Network access point, 4 Audio/Video, 5 Peripheral, 6 Imaging, 7 Wearable, 8 Toy, 9 Health, 31 Uncategorized. Any other major gives `Class 0x%06X`. Minor names follow the SIG `class_of_device.yaml` wording.
-2. **Appearance** (rank 4), by category (`appearance shr 6`). Reason: `Advertised appearance: <appearanceCategoryName>`.
+1. **Appearance** (rank 4), by category (`appearance shr 6`). Reason: `Advertised appearance: <appearanceCategoryName>`.
    - 0x01 PHONE; 0x02 COMPUTER; 0x03 WATCH; 0x05 TV; 0x28 TV.
    - 0x08 and 0x09 TRACKER.
    - 0x0D, 0x11, 0x12, 0x31, 0x51 FITNESS.
    - 0x0F with subcategory (`appearance and 0x3F`) in {0, 1, 2, 9} → KEYBOARD_MOUSE.
    - 0x21 SPEAKER; 0x23 CAR; 0x25 and 0x29 HEADPHONES.
    - Anything else → no match.
-3. **Standard services** (rank 2), from `serviceUuids16` or `serviceData16` keys. Reason: `Advertises the <serviceName> service`.
+2. **Standard services** (rank 2), from `serviceUuids16` or `serviceData16` keys. Reason: `Advertises the <serviceName> service`.
    - 0x180D, 0x1814, 0x1816, 0x1818, 0x1826 → FITNESS.
    - 0x1812 → KEYBOARD_MOUSE.
    - 0x184E, 0x1850, 0x1844 → HEADPHONES.
-4. **Name** (rank 1). Use the `name` argument, falling back to `advertisement.localName`. Matching is case-insensitive and the first type in this order wins. Reason: `Guessed from its name`.
+3. **Name** (rank 1). Use the `name` argument, falling back to `advertisement.localName`. Matching is case-insensitive and the first type in this order wins. Reason: `Guessed from its name`.
    - TRACKER: `\bairtag\b`, `\btile\b`, `smarttag`, `chipolo`, `pebblebee`
    - HEADPHONES: `airpods`, `buds`, `earbud`, `earphone`, `headphone`, `headset`, `\bbeats\b`, `\bwh-`, `\bwf-`, `jabra`, `\bqc\d`
    - WATCH: `watch`, `\bfenix\b`, `forerunner`, `amazfit`
@@ -299,7 +298,7 @@ class AdvertisementParserTest {
    - KEYBOARD_MOUSE: `keyboard`, `mouse`, `trackpad`, `\bmx (master|keys|anywhere)`
    - COMPUTER: `macbook`, `\bimac\b`, `laptop`, `desktop`, `thinkpad`, `\bpc\b`, `chromebook`, `\bipad\b`, `surface`
    - PHONE: `iphone`, `galaxy`, `pixel`, `phone`, `oneplus`, `xiaomi`, `redmi`, `\bmoto`, `huawei`, `\boppo\b`, `\bvivo\b`, `nokia`
-5. **None**: UNKNOWN, rank 0, reason `No identifying clues in what it broadcast`.
+4. **None**: UNKNOWN, rank 0, reason `No identifying clues in what it broadcast`.
 
 **Maker** (independent of the tier):
 1. The first manufacturer-data company that has a known name.
@@ -309,29 +308,9 @@ class AdvertisementParserTest {
 - [ ] **Step 1: Write the failing tests**
 
 ```kotlin
-class ClassOfDeviceTest {
-    @Test fun mapping() = mapOf(
-        0x0418 to DeviceType.HEADPHONES, 0x0404 to DeviceType.HEADPHONES, 0x0408 to DeviceType.HEADPHONES,
-        0x0414 to DeviceType.SPEAKER, 0x041C to DeviceType.SPEAKER, 0x0428 to DeviceType.SPEAKER,
-        0x0420 to DeviceType.CAR, 0x0424 to DeviceType.TV, 0x0438 to DeviceType.TV, 0x043C to DeviceType.TV,
-        0x020C to DeviceType.PHONE, 0x0204 to DeviceType.PHONE, 0x010C to DeviceType.COMPUTER, 0x011C to DeviceType.COMPUTER,
-        0x0704 to DeviceType.WATCH, 0x0540 to DeviceType.KEYBOARD_MOUSE, 0x0580 to DeviceType.KEYBOARD_MOUSE,
-        0x05C0 to DeviceType.KEYBOARD_MOUSE, 0x0508 to null, 0x0918 to DeviceType.FITNESS, 0x0600 to null,
-        0x1F00 to null, 0x240418 to DeviceType.HEADPHONES,
-    ).forEach { (cod, type) -> assertEquals("cod 0x%06X".format(cod), type, ClassOfDevice.deviceType(cod)) }
-    @Test fun describe() {
-        assertEquals("Audio/Video · Headphones", ClassOfDevice.describe(0x0418))
-        assertEquals("Imaging", ClassOfDevice.describe(0x0600))
-        assertEquals("Uncategorized", ClassOfDevice.describe(0x1F00))
-    }
-}
-
 class DeviceClassifierTest {
     private val c = DeviceClassifier(testNumbers)
-    private fun type(hex: String) = c.classify(adv(hex), null, null).type
-    @Test fun classOfDevice() = with(c.classify(null, 0x0418, null)) {
-        assertEquals(DeviceType.HEADPHONES, type); assertEquals(Rank.CLASS_OF_DEVICE, rank)
-        assertEquals("Classic Bluetooth class: Audio/Video · Headphones", reason) }
+    private fun type(hex: String) = c.classify(adv(hex), null).type
     @Test fun appearance() {
         mapOf("03194000" to DeviceType.PHONE, "03198000" to DeviceType.COMPUTER, "0319C000" to DeviceType.WATCH,
               "03190002" to DeviceType.TRACKER, "03194002" to DeviceType.TRACKER, "03194003" to DeviceType.FITNESS,
@@ -339,10 +318,10 @@ class DeviceClassifierTest {
               "03194108" to DeviceType.SPEAKER, "03194109" to DeviceType.HEADPHONES, "0319400A" to DeviceType.HEADPHONES,
               "0319C108" to DeviceType.CAR, "03194001" to DeviceType.TV, "03190000" to DeviceType.UNKNOWN,
         ).forEach { (hex, t) -> assertEquals(hex, t, type(hex)) }
-        assertEquals("Advertised appearance: Watch", c.classify(adv("0319C000"), null, null).reason)
+        assertEquals("Advertised appearance: Watch", c.classify(adv("0319C000"), null).reason)
     }
     @Test fun services() {
-        assertEquals("Advertises the Heart Rate service", c.classify(adv("03030D18"), null, null).reason)
+        assertEquals("Advertises the Heart Rate service", c.classify(adv("03030D18"), null).reason)
         assertEquals(DeviceType.FITNESS, type("03030D18")); assertEquals(DeviceType.KEYBOARD_MOUSE, type("03031218"))
         assertEquals(DeviceType.HEADPHONES, type("03034E18"))
     }
@@ -352,29 +331,28 @@ class DeviceClassifierTest {
         "My Car" to DeviceType.CAR, "Toyota Camry" to DeviceType.CAR, "MX Master 3S" to DeviceType.KEYBOARD_MOUSE,
         "Fitbit Charge 6" to DeviceType.FITNESS, "Tile" to DeviceType.TRACKER, "Projectile Pad" to DeviceType.UNKNOWN,
         "John's iPhone" to DeviceType.PHONE, "DESKTOP-4G2K" to DeviceType.COMPUTER,
-    ).forEach { (n, t) -> assertEquals(n, t, c.classify(null, null, n).type) }
+    ).forEach { (n, t) -> assertEquals(n, t, c.classify(null, n).type) }
     @Test fun nameFallsBackToAdvertisedName() = assertEquals(DeviceType.PHONE, type("0609506978656C"))
-    @Test fun unknown() = with(c.classify(null, null, null)) {
+    @Test fun unknown() = with(c.classify(null, null)) {
         assertEquals(DeviceType.UNKNOWN, type); assertEquals(Rank.NONE, rank); assertNull(maker)
         assertEquals("No identifying clues in what it broadcast", reason) }
     @Test fun tierOrder() {
-        assertEquals(DeviceType.HEADPHONES, c.classify(adv("0319C000"), 0x0418, "Pixel Watch").type)
-        assertEquals(DeviceType.WATCH, c.classify(adv("0319C000"), null, "AirPods").type)
-        assertEquals(DeviceType.FITNESS, c.classify(adv("03030D18"), null, "Pixel Watch").type)
+        assertEquals(DeviceType.WATCH, c.classify(adv("0319C000"), "AirPods").type)
+        assertEquals(DeviceType.FITNESS, c.classify(adv("03030D18"), "Pixel Watch").type)
     }
     @Test fun maker() {
-        assertEquals("Apple, Inc.", c.classify(adv("06FF4C00FF0100"), null, null).maker)
-        assertEquals("Tile, Inc.", c.classify(adv("0303EDFE"), null, null).maker)
-        assertNull(c.classify(adv("06FFFFFF010203"), null, null).maker)
-        assertEquals("Apple, Inc.", c.classify(adv("0303EDFE" + "06FF4C00FF0100"), null, null).maker)
+        assertEquals("Apple, Inc.", c.classify(adv("06FF4C00FF0100"), null).maker)
+        assertEquals("Tile, Inc.", c.classify(adv("0303EDFE"), null).maker)
+        assertNull(c.classify(adv("06FFFFFF010203"), null).maker)
+        assertEquals("Apple, Inc.", c.classify(adv("0303EDFE" + "06FF4C00FF0100"), null).maker)
     }
 }
 ```
 
-- [ ] **Step 2: Run to see them fail.** `./gradlew testDebugUnitTest --tests '*ClassOfDeviceTest*' --tests '*DeviceClassifierTest*'`. Expected: compile FAIL.
-- [ ] **Step 3: Implement** the five files per the rules above.
+- [ ] **Step 2: Run to see them fail.** `./gradlew testDebugUnitTest --tests '*DeviceClassifierTest*'`. Expected: compile FAIL.
+- [ ] **Step 3: Implement** the four files per the rules above.
 - [ ] **Step 4: Run tests.** Expected: PASS.
-- [ ] **Step 5: Commit** with "Classify devices by class, appearance, services and name".
+- [ ] **Step 5: Commit** with "Classify devices by appearance, services and name".
 
 ---
 
@@ -382,7 +360,7 @@ class DeviceClassifierTest {
 
 **Files:**
 - Create: `.../classify/AppleContinuity.kt`, `.../classify/SignatureRules.kt`
-- Modify: `.../classify/DeviceClassifier.kt` (new tier order: strong → class of device → appearance → weak → services → name → none)
+- Modify: `.../classify/DeviceClassifier.kt` (new tier order: strong → appearance → weak → services → name → none)
 - Test: `bluetooth-scanner/app/src/test/java/app/btscanner/classify/SignatureRulesTest.kt`
 
 **Interfaces:**
@@ -430,7 +408,7 @@ class DeviceClassifierTest {
 ```kotlin
 class SignatureRulesTest {
     private val c = DeviceClassifier(testNumbers)
-    private fun cls(hex: String) = c.classify(adv(hex), null, null)
+    private fun cls(hex: String) = c.classify(adv(hex), null)
     private val z = { n: Int -> "00".repeat(n) }
     @Test fun airTagSeparated() = with(cls("1EFF4C001219" + "10" + z(24))) {
         assertEquals(DeviceType.TRACKER, type); assertEquals(Rank.STRONG_SIGNATURE, rank); assertEquals("Apple, Inc.", maker)
@@ -462,9 +440,9 @@ class SignatureRulesTest {
         assertEquals(DeviceType.UNKNOWN, cls("06FF0600030000").type)
     }
     @Test fun tierOrder() {
-        assertEquals(DeviceType.TRACKER, c.classify(adv("07FF4C0012021000"), 0x020C, null).type)
-        assertEquals(DeviceType.COMPUTER, c.classify(adv("0AFF4C0010050B1C0F6A93"), 0x010C, null).type)
+        assertEquals(DeviceType.TRACKER, cls("07FF4C0012021000" + "03194000").type)
         assertEquals(DeviceType.WATCH, cls("06162CFE000102" + "0319C000").type)
+        assertEquals(DeviceType.PHONE, c.classify(adv("0AFF4C0010050B1C0F6A93"), "Pixel Watch").type)
     }
 }
 ```
@@ -486,12 +464,10 @@ class SignatureRulesTest {
 - Consumes: `DeviceClassifier.classify` (Tasks 4–5), `Advertisement`.
 - Produces:
   ```kotlin
-  enum class Transport { LE, CLASSIC }
-  data class Sighting(val address: String, val transport: Transport, val rssi: Int, val timeMillis: Long,
-                      val name: String? = null, val advertisement: Advertisement? = null, val classOfDevice: Int? = null)
-  data class TrackedDevice(val address: String, val transports: Set<Transport>, val name: String?,
-      val classification: Classification, val rssi: Int, val lastRawRssi: Int, val firstSeenMillis: Long,
-      val lastSeenMillis: Long, val advertisement: Advertisement?, val classOfDevice: Int?)
+  data class Sighting(val address: String, val rssi: Int, val timeMillis: Long, val advertisement: Advertisement)
+  data class TrackedDevice(val address: String, val name: String?, val classification: Classification,
+      val rssi: Int, val lastRawRssi: Int, val firstSeenMillis: Long, val lastSeenMillis: Long,
+      val advertisement: Advertisement)
   class DeviceRegistry(classifier: DeviceClassifier) {   // all public methods @Synchronized
       fun record(sighting: Sighting)
       fun snapshot(nowMillis: Long): List<TrackedDevice>  // prunes, then sorts by rssi desc, then address asc
@@ -503,10 +479,9 @@ class SignatureRulesTest {
 
 **Rules:**
 - **RSSI:** keep an exponential moving average, `new = old*0.7 + raw*0.3`. The first reading is used as is. Store it as a Double and expose it rounded.
-- **Name:** `sighting.name ?: advertisement?.localName ?: previous name`.
-- **Advertisement and class of device:** keep the latest non-null value of each.
-- **Transports:** the union of all sightings.
-- **Classification:** re-classify on every sighting using the merged advertisement, class and name. Replace the stored one only when the new rank is ≥ the stored rank.
+- **Name:** `advertisement.localName ?: previous name`.
+- **Advertisement:** keep the latest one.
+- **Classification:** re-classify on every sighting using the latest advertisement and the merged name. Replace the stored one only when the new rank is ≥ the stored rank.
 - **Expiry:** `snapshot` removes devices with `now - lastSeen > EXPIRY_MILLIS`. A device that comes back starts fresh, with a new `firstSeenMillis`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -514,9 +489,9 @@ class SignatureRulesTest {
 ```kotlin
 class DeviceRegistryTest {
     private val reg = DeviceRegistry(DeviceClassifier(testNumbers))
-    private fun le(addr: String, rssi: Int, t: Long, hex: String = "") = Sighting(addr, Transport.LE, rssi, t, advertisement = adv(hex))
+    private fun le(addr: String, rssi: Int, t: Long, hex: String = "") = Sighting(addr, rssi, t, adv(hex))
     @Test fun firstSighting() { reg.record(le("A", -50, 1000)); with(reg.snapshot(1000).single()) {
-        assertEquals(-50, rssi); assertEquals(1000, firstSeenMillis); assertEquals(1000, lastSeenMillis); assertEquals(setOf(Transport.LE), transports) } }
+        assertEquals(-50, rssi); assertEquals(1000, firstSeenMillis); assertEquals(1000, lastSeenMillis) } }
     @Test fun rssiSmoothing() { reg.record(le("A", -50, 1000)); reg.record(le("A", -70, 2000))
         with(reg.get("A")!!) { assertEquals(-56, rssi); assertEquals(-70, lastRawRssi) } }
     @Test fun sortedStrongestFirstThenAddress() { reg.record(le("C", -60, 0)); reg.record(le("A", -80, 0)); reg.record(le("B", -40, 0)); reg.record(le("D", -60, 0))
@@ -530,9 +505,8 @@ class DeviceRegistryTest {
         assertEquals(DeviceType.TRACKER, reg.get("A")!!.classification.type) }
     @Test fun strongerClassificationReplacesWeaker() { reg.record(le("A", -50, 0, "0C09" + "506978656C205761746368")); reg.record(le("A", -50, 1, "03194000"))
         assertEquals(DeviceType.PHONE, reg.get("A")!!.classification.type) }
-    @Test fun classicAndLeMerge() { reg.record(le("A", -50, 0, "020106")); reg.record(Sighting("A", Transport.CLASSIC, -60, 1, classOfDevice = 0x0418))
-        with(reg.get("A")!!) { assertEquals(setOf(Transport.LE, Transport.CLASSIC), transports); assertEquals(0x0418, classOfDevice)
-            assertEquals(DeviceType.HEADPHONES, classification.type); assertEquals("020106", advertisement!!.raw.toHex()) } }
+    @Test fun latestAdvertisementKept() { reg.record(le("A", -50, 0, "020106")); reg.record(le("A", -50, 1, "02011A"))
+        assertEquals("02011A", reg.get("A")!!.advertisement.raw.toHex()) }
     @Test fun clearEmpties() { reg.record(le("A", -50, 0)); reg.clear(); assertNull(reg.get("A")) }
 }
 ```
@@ -551,7 +525,7 @@ class DeviceRegistryTest {
 - Test: `.../ui/state/ScanStatusTest.kt`, `PermissionsTest.kt`, `PresentationTest.kt`, `UiStateBuilderTest.kt`
 
 **Interfaces:**
-- Consumes: `TrackedDevice`, `Transport` (Task 6), `DeviceType` (Task 4), `ClassOfDevice.describe`, `AssignedNumbers`, `toHex`.
+- Consumes: `TrackedDevice` (Task 6), `DeviceType` (Task 4), `AssignedNumbers`, `toHex`.
 - Produces:
   ```kotlin
   sealed interface ScanStatus { data object Scanning : ScanStatus; data object Paused : ScanStatus
@@ -582,14 +556,14 @@ class DeviceRegistryTest {
 - **`resolveStatus` precedence:** Unsupported > NeedsPermission > BluetoothOff > LocationOff > Paused > Error > Scanning.
 - **Banner copy** (title / body / action):
   - NeedsPermission: `Allow nearby device access` / `The app needs permission to scan for Bluetooth devices around you. Android groups Bluetooth scanning with location; this app never reads or stores your location.` / `Allow`
-  - BluetoothOff: `Bluetooth is off` / `Turn on Bluetooth to see devices around you.` / `Turn on`
+  - BluetoothOff: `Bluetooth is off` / `Turn on Bluetooth in Quick Settings or Settings to see devices around you. This app never switches Bluetooth on or off itself.` / `Open Bluetooth settings`
   - LocationOff: `Location is off` / `Android only shows nearby Bluetooth devices to apps while Location is on. This app never reads or stores your location.` / `Open settings`
   - Unsupported: `No Bluetooth on this device` / `This phone doesn't have Bluetooth, so there's nothing to scan with.` / null
   - Error(m): `Scanning stopped` / m / `Retry`
   - Paused: `Paused` / `Scanning is paused. The list is frozen until you resume.` / `Resume`
   - Scanning: null
 - **Permissions:**
-  - sdk ≥ 31 → `android.permission.BLUETOOTH_SCAN`, `android.permission.BLUETOOTH_CONNECT`, `android.permission.ACCESS_FINE_LOCATION`, `android.permission.ACCESS_COARSE_LOCATION`
+  - sdk ≥ 31 → `android.permission.BLUETOOTH_SCAN`, `android.permission.ACCESS_FINE_LOCATION`, `android.permission.ACCESS_COARSE_LOCATION`
   - otherwise → the two location permissions
   - Use literal strings.
 - **Proximity:** ≥ −60 very close; ≥ −80 nearby; else far.
@@ -614,16 +588,15 @@ class DeviceRegistryTest {
     - else null.
 - **Detail facts**, in this order, each only when it has data:
   - `Maker` (maker or `Unknown`), `Address`
-  - `Bluetooth` (`Low Energy`, `Classic`, `Low Energy + Classic`)
   - `Signal` (`-56 dBm (Very close)`), `In range for`, `Last seen`
-  - `Class of device` (`0x000418 — Audio/Video · Headphones`), `Appearance` (`0x00C0 — Watch`)
+  - `Appearance` (`0x00C0 — Watch`)
   - `Services`: comma-separated `Heart Rate (0x180D)`, `Tile, Inc. (0xFEED)`, `0x1234`, then 128-bit strings
   - one `Manufacturer data` fact per entry (`Apple, Inc. (0x004C): <payload hex>`; unknown company → `0xFFFF: <hex>`)
   - one `Service data` fact per entry (same pattern)
   - `TX power` (`-12 dBm`), `Flags` (`0x06`)
 - **Detail `title`** uses the row-title rule.
 
-- [ ] **Step 1: Write the failing tests.** Use a fixture `device(address, type-producing hex or cod, rssi, firstSeen, lastSeen, name)` built by recording sightings into a real `DeviceRegistry`.
+- [ ] **Step 1: Write the failing tests.** Use a fixture `device(address, advertisement hex, rssi, firstSeen, lastSeen)` built by recording sightings into a real `DeviceRegistry`.
   - `ScanStatusTest`:
     - All-false-except-hasBluetooth → `NeedsPermission`.
     - Everything OK except `locationOn = false` → `LocationOff` (Review Focus 1).
@@ -631,10 +604,10 @@ class DeviceRegistryTest {
     - `scanError = "x"` → `Error("x")`.
     - All OK → `Scanning`.
     - `hasBluetooth = false` → `Unsupported`.
-    - `bannerFor(LocationOff)!!.action == "Open settings"`; `bannerFor(Scanning) == null`.
+    - `bannerFor(LocationOff)!!.action == "Open settings"`; `bannerFor(BluetoothOff)!!.action == "Open Bluetooth settings"`; `bannerFor(Scanning) == null`.
   - `PermissionsTest`:
     - sdk 26 and 30 → the two location permissions only.
-    - sdk 31 and 36 → the four listed, in that order.
+    - sdk 31 and 36 → the three listed, in that order; never `BLUETOOTH_CONNECT`.
   - `PresentationTest`:
     - proximity −60/−61/−80/−81 → VERY_CLOSE/NEARBY/NEARBY/FAR.
     - bars 0/−55/−56/−67/−68/−80/−81/−120 → 4/4/3/3/2/2/1/1.
@@ -649,9 +622,7 @@ class DeviceRegistryTest {
     - Filter WATCH → 0 rows, `emptyMessage == "No watch nearby right now"`, options `[HEADPHONES, WATCH, TRACKER]` (Review Focus 4).
     - No devices while Scanning → `Looking for devices…`.
     - Selected address absent but `lastSelected` matches → `detail.outOfRange == true` (Review Focus 4).
-    - Classic headphones detail facts:
-      - `Bluetooth` → `Classic`
-      - `Class of device` → `0x000418 — Audio/Video · Headphones`
+    - Earbuds detail (appearance `03194109`): `Appearance` → `0x0941 — Wearable Audio Device`; `Signal` for smoothed RSSI −56 → `-56 dBm (Very close)`.
     - AirTag detail:
       - `Manufacturer data` value starts with `Apple, Inc. (0x004C): 12`
       - `rawAdvertisementHex == "07FF4C0012021000"`
@@ -662,11 +633,11 @@ class DeviceRegistryTest {
 
 ---
 
-### Task 8: Bluetooth scanning and the ViewModel
+### Task 8: Listen-only BLE scanning and the ViewModel
 
 **Files:**
 - Create: `.../scan/ScanThrottle.kt` (pure), `.../scan/BluetoothEnvironment.kt`, `.../scan/BluetoothScanner.kt`, `.../ui/ScannerViewModel.kt`
-- Test: `bluetooth-scanner/app/src/test/java/app/btscanner/scan/ScanThrottleTest.kt`
+- Test: `bluetooth-scanner/app/src/test/java/app/btscanner/scan/ScanThrottleTest.kt`, `bluetooth-scanner/app/src/test/java/app/btscanner/ListenOnlyGuardTest.kt`
 
 **Interfaces:**
 - Consumes: `AdvertisementParser`, `Sighting`, `DeviceRegistry`, `DeviceClassifier`, `AssignedNumbers.load`, `resolveStatus`, `buildUiState`, `requiredPermissions`.
@@ -687,21 +658,19 @@ class DeviceRegistryTest {
 
 **Behavior:**
 - **`ScanThrottle`:** Android blocks the 6th BLE scan start within 30 s with no callback, so we allow at most 4 starts per 30 s window. Starts older than the window are forgotten.
-- **`BluetoothEnvironment`:**
-  - `hasBluetooth` = `FEATURE_BLUETOOTH` is present and the adapter isn't null.
+- **`BluetoothEnvironment`:** read-only queries, none of which need `BLUETOOTH_CONNECT`.
+  - `hasBluetooth` = `FEATURE_BLUETOOTH_LE` is present and the adapter isn't null.
   - `permissionsGranted` = every entry of `requiredPermissions(Build.VERSION.SDK_INT)` is granted.
+  - `bluetoothOn` = `adapter.isEnabled`.
   - `locationOn` = `LocationManagerCompat.isLocationEnabled`.
-- **`BluetoothScanner.start()`, BLE:**
-  - Use `SCAN_MODE_LOW_LATENCY` and no filters.
+- **`BluetoothScanner.start()`:** BLE scan only.
+  - Use `SCAN_MODE_BALANCED` and no filters. It's gentler on the phone's own connected headphones and car audio than low-latency mode.
   - Call `setLegacy(false)` + `setPhy(PHY_LE_ALL_SUPPORTED)` only when `adapter.isLeExtendedAdvertisingSupported`.
   - Ask `ScanThrottle` first; if a delay is needed, schedule the start with a main-thread `Handler`.
-  - Each result becomes `Sighting(device.address, LE, rssi, System.currentTimeMillis(), advertisement = AdvertisementParser.parse(scanRecord?.bytes ?: ByteArray(0)))`.
+  - Each result becomes `Sighting(device.address, rssi, System.currentTimeMillis(), AdvertisementParser.parse(scanRecord?.bytes ?: ByteArray(0)))`.
   - `onScanFailed(code)`, except code 1 (already started), → `onError("Android refused to start scanning (code $code). Wait a few seconds and tap Retry.")`.
-- **`BluetoothScanner.start()`, Classic:**
-  - Register for `ACTION_FOUND` and `ACTION_DISCOVERY_FINISHED` with `ContextCompat.RECEIVER_NOT_EXPORTED`.
-  - Each `ACTION_FOUND` becomes a `Sighting(CLASSIC)` with `EXTRA_RSSI`, `EXTRA_NAME` and `EXTRA_CLASS.deviceClass`. Skip it when the RSSI is missing (`Short.MIN_VALUE`).
-  - Call `startDiscovery()` immediately. On finish, restart it after 20 s while running.
-- **`stop()`:** stop the scan, cancel discovery, remove pending callbacks and unregister the receiver.
+  - No Classic discovery, no broadcast receivers.
+- **`stop()`:** stop the scan and remove pending callbacks.
 - **Errors:** a `SecurityException` anywhere → `onError("Bluetooth permission was turned off. Tap Retry after allowing it again.")`.
 - **Lint:** add `@SuppressLint("MissingPermission")` on the scanner, with a comment that the ViewModel only starts it after `resolveStatus` returns `Scanning`.
 - **`ScannerViewModel`:**
@@ -729,9 +698,27 @@ class ScanThrottleTest {
 
 - [ ] **Step 2: Run to see it fail.** `./gradlew testDebugUnitTest --tests '*ScanThrottleTest*'`. Expected: compile FAIL.
 - [ ] **Step 3: Implement `ScanThrottle`.** Run the same command. Expected: PASS.
-- [ ] **Step 4: Implement `BluetoothEnvironment`, `BluetoothScanner` and `ScannerViewModel`.**
-- [ ] **Step 5: Build and lint.** `./gradlew testDebugUnitTest lintDebug assembleDebug`. Expected: `BUILD SUCCESSFUL`, and lint reports 0 errors.
-- [ ] **Step 6: Commit** with "Scan BLE and Classic Bluetooth and drive screen state from a ViewModel".
+- [ ] **Step 4: Write the listen-only guard test.** It reads every `.kt` and `.xml` file under `src/main` and fails, listing file and word, on any of these:
+
+```kotlin
+class ListenOnlyGuardTest {
+    private val forbidden = listOf(
+        "connectGatt", "createBond", "removeBond", "createRfcomm", "createInsecureRfcomm", "createL2capChannel",
+        "createInsecureL2capChannel", "listenUsing", "BluetoothLeAdvertiser", "startAdvertising", "AdvertisingSet",
+        "getProfileProxy", "setPairingConfirmation", "setPin", "startDiscovery", "ACTION_REQUEST_ENABLE",
+        "ACTION_REQUEST_DISCOVERABLE", ".enable()", ".disable()", "SCAN_MODE_LOW_LATENCY",
+        "BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE")
+    @Test fun appOnlyListens() {
+        val hits = File("src/main").walk().filter { it.isFile && it.extension in setOf("kt", "xml") }
+            .flatMap { f -> forbidden.filter { it in f.readText() }.map { "${f.path}: $it" } }.toList()
+        assertEquals(emptyList<String>(), hits)
+    }
+}
+```
+Run `./gradlew testDebugUnitTest --tests '*ListenOnlyGuardTest*'`. Expected: PASS, because nothing forbidden exists yet. Then temporarily add the line `// startDiscovery` to `MainActivity.kt`, rerun, and confirm it FAILS naming that file. Remove the line again.
+- [ ] **Step 5: Implement `BluetoothEnvironment`, `BluetoothScanner` and `ScannerViewModel`.**
+- [ ] **Step 6: Build and lint.** `./gradlew testDebugUnitTest lintDebug assembleDebug`. Expected: `BUILD SUCCESSFUL`, the guard test passes, and lint reports 0 errors.
+- [ ] **Step 7: Commit** with "Add listen-only BLE scanning and drive screen state from a ViewModel".
 
 ---
 
@@ -774,7 +761,7 @@ class ScanThrottleTest {
   - `BackHandler` clears the selection while the detail screen is shown.
   - Banner action by status:
     - NeedsPermission → request `requiredPermissions(SDK_INT)`. If the user denied before and `shouldShowRequestPermissionRationale` is false for all of them, open the app's settings page instead.
-    - BluetoothOff → `ACTION_REQUEST_ENABLE`.
+    - BluetoothOff → `Settings.ACTION_BLUETOOTH_SETTINGS`. The user switches it on themselves; the app never does.
     - LocationOff → `Settings.ACTION_LOCATION_SOURCE_SETTINGS`.
     - Error → `vm.retry()`.
     - Paused → `vm.togglePause()`.
@@ -810,11 +797,18 @@ class ScanThrottleTest {
 - Works offline:
   - there is no internet permission, with the `aapt2 dump permissions` command to prove it
   - all lookup tables are bundled
+- Doesn't disturb nearby Bluetooth:
+  - It only listens for the short announcements devices already broadcast to everyone. It never connects to, pairs with or sends data to another device.
+  - It holds no permission to connect, so Android 12+ would block it even if it tried.
+  - It doesn't broadcast, doesn't run the old Classic "search for devices" mode, and never switches Bluetooth on or off.
+  - Like every phone, its scan may send a standard "anything more?" scan request to a device that offers extra announcement data. That is part of normal Bluetooth and doesn't interrupt anyone's connections.
+  - It scans in Android's balanced mode, and only while the app is on screen.
 - How types are guessed: the tier order from Tasks 4–5, in plain words.
 - Known limits:
   - phones rotate their address about every 15 min, so one can appear twice
   - distance is rough
   - devices that aren't advertising, like connected-only earbuds in your ears, may not show
+  - older Classic-only devices, such as some car kits and old speakers, aren't shown, because finding them needs the Classic search mode the app avoids
   - type guesses can be wrong
 - Build from source: the SDK install from Task 1, then `./gradlew assembleRelease`.
 - Updating the lookup tables: the Task 2 curl + script.
@@ -824,7 +818,7 @@ class ScanThrottleTest {
 - [ ] **Step 2: Build.** `./gradlew testDebugUnitTest lintRelease assembleRelease`. Expected: `BUILD SUCCESSFUL`, all tests pass, lint 0 errors.
 - [ ] **Step 3: Verify the APK.**
   - `aapt2 dump badging app/build/outputs/apk/release/app-release.apk` shows `package: name='app.btscanner'`, `minSdkVersion:'26'`, `targetSdkVersion:'36'` and `application-label:'Bluetooth Scanner'`.
-  - `aapt2 dump permissions ... | grep -c INTERNET` prints `0`.
+  - `aapt2 dump permissions ... | grep -cE 'INTERNET|BLUETOOTH_CONNECT|BLUETOOTH_ADVERTISE'` prints `0`.
   - `unzip -l ... | grep -c 'assets/.*\.tsv'` prints `4`.
   - `apksigner verify` (build-tools 36.0.0) exits 0.
 - [ ] **Step 4: Copy** the APK to `bluetooth-scanner/dist/bluetooth-scanner-1.0.apk` and write the README.

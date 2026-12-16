@@ -47,8 +47,8 @@ A web page is ruled out: browsers can't passively scan for nearby devices.
 
 ## The app as approved
 
-- **Main screen:** asks for the Nearby Devices (and on old Android, location)
-  permission, then starts scanning. Live list sorted by signal strength,
+- **Main screen:** asks for the Nearby Devices and Location permissions (see
+  the planning note below), then starts scanning. Live list sorted by signal strength,
   strongest first. Each row: icon + guessed type (phone, earbuds/headphones,
   watch, fitness band, tracker, speaker, car, computer, TV, keyboard/mouse,
   beacon, unknown), broadcast name if any, maker, signal bar with rough
@@ -62,6 +62,15 @@ A web page is ruled out: browsers can't passively scan for nearby devices.
   closes.
 - **Known quirk (accepted):** phones rotate their Bluetooth address about every
   15 minutes, so one phone can briefly appear twice.
+
+## Planning note (changed after approval)
+
+Android hides iBeacon and Eddystone adverts from apps that scan without
+location access. Google Find My trackers use Eddystone, so skipping location
+would hide a whole class of trackers. The app therefore asks for Location
+permission on every Android version, and Location must be switched on while
+scanning, or Android delivers no results at all. The app shows a banner
+explaining this and never reads or stores the phone's location.
 
 ## Constraints
 
